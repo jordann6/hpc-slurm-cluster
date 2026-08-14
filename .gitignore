@@ -1,0 +1,30 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+tf.plan
+crash.log
+
+.venv/
+__pycache__/
+*.pyc
+
+# Rendered from terraform outputs; contains live subnet, filesystem and secret
+# ARNs, so it is generated rather than committed.
+cluster/cluster-config.yaml
+
+.DS_Store
+
+# --- platform-guardrails ---
+!example.tfvars
+tfplan
+plan.json
+.env
+.envrc
+kubeconfig
+*.kubeconfig
+*.pem
+*.ppk
+.checkov.json
+infracost.json
