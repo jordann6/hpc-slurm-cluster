@@ -36,6 +36,11 @@ fi_info -p efa | head -20
 # this, a misconfigured node quietly falls back to sockets and the run just
 # looks disappointing rather than broken.
 export FI_PROVIDER=efa
-export FI_EFA_USE_DEVICE_RDMA=1
+
+# FI_EFA_USE_DEVICE_RDMA is deliberately NOT set. c5n.9xlarge carries
+# first-generation EFA, which has no rdma-read capability, and libfabric
+# aborts the process outright when the variable is set on hardware that
+# cannot honor it. Only p4d and later support it. Left unset, libfabric
+# selects the best protocol the device actually has.
 
 srun --mpi=pmix ./heat2d "${GRID:-8192}" "${ITERS:-500}"

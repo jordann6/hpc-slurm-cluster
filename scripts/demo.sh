@@ -32,9 +32,54 @@ on_head() {
 		return 1
 	fi
 
-	aws ssm start-session --region "$REGION" --target "$head_id" \
-		--document-name AWS-StartInteractiveCommand \
-		--parameters "command=[\"sudo -u ec2-user bash -lc '$1'\"]"
+	# AWS-RunShellScript rather than an interactive session. The demo runs
+	# unattended, and start-session needs both a TTY and the separately
+	# installed session-manager-plugin; send-command needs neither.
+	#
+	# --parameters must be JSON: the CLI's shorthand parser treats % as a
+	# format directive and rejects every sinfo/squeue -o string in this file.
+	local params cmd_id status err waited=0
+	#
+	# The cd matters: send-command inherits the SSM agent's working directory,
+	# which ec2-user cannot write to. A batch job submitted from there dies on
+	# WTERMSIG 53 before it runs, because Slurm cannot create the job's output
+	# file in the submit directory.
+	params=$(python3 -c 'import json,shlex,sys; print(json.dumps({"commands": ["sudo -u ec2-user bash -lc " + shlex.quote("cd \"$HOME\" && " + sys.argv[1])], "executionTimeout": ["3600"]}))' "$1")
+
+	cmd_id=$(aws ssm send-command --region "$REGION" --instance-ids "$head_id" \
+		--document-name AWS-RunShellScript \
+		--parameters "$params" \
+		--query 'Command.CommandId' --output text)
+
+	# Jobs here wait on node provisioning and MPI runs, minutes at a time. The
+	# built-in command-executed waiter gives up at 100s, so poll directly.
+	while true; do
+		status=$(aws ssm get-command-invocation --region "$REGION" \
+			--command-id "$cmd_id" --instance-id "$head_id" \
+			--query 'Status' --output text 2>/dev/null || echo Pending)
+		case "$status" in
+		Success | Failed | Cancelled | TimedOut) break ;;
+		esac
+		if ((waited >= 3600)); then
+			echo "timed out waiting for command on head node" >&2
+			break
+		fi
+		sleep 10
+		waited=$((waited + 10))
+	done
+
+	aws ssm get-command-invocation --region "$REGION" \
+		--command-id "$cmd_id" --instance-id "$head_id" \
+		--query 'StandardOutputContent' --output text
+
+	err=$(aws ssm get-command-invocation --region "$REGION" \
+		--command-id "$cmd_id" --instance-id "$head_id" \
+		--query 'StandardErrorContent' --output text)
+	if [[ -n "$err" && "$err" != "None" ]]; then
+		echo "$err" >&2
+	fi
+
+	[[ "$status" == "Success" ]]
 }
 
 # Act 1: an idle cluster costs almost nothing, because MinCount is 0 and no
@@ -84,14 +129,27 @@ act3_lustre() {
 act4_fabric() {
 	banner "Act 4: EFA versus ENA on an identical stencil"
 
+	# The sources arrive through the data repository association as
+	# /scratch/input/src. Copy them out because compiling and writing job
+	# output inside the imported prefix would export build artifacts back to
+	# the input bucket.
+	# /scratch/results is created root-owned 0755 by the data repository
+	# association, but jobs run as ec2-user and both sbatch scripts send
+	# --output there. Without this the jobs die before the first line runs.
+	note "staging sources from the imported prefix:"
+	on_head 'sudo mkdir -p /scratch/results && sudo chmod 1777 /scratch/results && mkdir -p /scratch/src && cp /scratch/input/src/* /scratch/src/ && ls /scratch/src'
+
 	note "building the stencil on the head node:"
 	on_head 'cd /scratch && module load openmpi && mpicc -O3 -Wall -o heat2d /scratch/src/heat2d.c -lm && echo built'
 
 	note "baseline over ENA:"
-	on_head 'cd /scratch && sbatch --wait /scratch/src/heat2d-compute.sbatch && tail -6 /scratch/results/heat2d-ena-*.out'
+	# tail -n 6 on the newest file only. The obsolete tail -6 form errors out
+	# the moment the glob matches more than one run's output, and a rerun on a
+	# live cluster always leaves an older .out behind.
+	on_head 'cd /scratch && sbatch --wait /scratch/src/heat2d-compute.sbatch && tail -n 6 "$(ls -t /scratch/results/heat2d-ena-*.out | head -1)"'
 
 	note "same job over the EFA fabric:"
-	on_head 'cd /scratch && sbatch --wait /scratch/src/heat2d-efa.sbatch && tail -6 /scratch/results/heat2d-efa-*.out'
+	on_head 'cd /scratch && sbatch --wait /scratch/src/heat2d-efa.sbatch && tail -n 6 "$(ls -t /scratch/results/heat2d-efa-*.out | head -1)"'
 
 	note "the number that matters is comm_fraction. Wall time varies with"
 	note "instance size; the share of it spent waiting on halo exchange is"
@@ -101,6 +159,12 @@ act4_fabric() {
 # Act 5: accounting and fair-share, which is what makes a cluster shareable.
 act5_fairshare() {
 	banner "Act 5: accounting, fair-share, and a QoS ceiling"
+
+	# The accounting hierarchy is not part of the cluster template, so without
+	# this the accounts, the 70/30 split, and the capped QoS below simply do
+	# not exist: jobs land in pcdefault and the ceiling never fires.
+	note "ensuring the accounting hierarchy exists:"
+	on_head 'sudo bash /scratch/input/src/setup-accounting.sh hpc-slurm-dev ec2-user >/dev/null && echo "accounting hierarchy ready"'
 
 	note "usage recorded per account:"
 	on_head 'sacct --starttime=today --format=JobID,JobName,Account,Partition,AllocCPUS,Elapsed,State'

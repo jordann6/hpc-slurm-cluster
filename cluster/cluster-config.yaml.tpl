@@ -50,6 +50,13 @@ Scheduling:
       UserName: slurmadmin
       PasswordSecretArn: ${SLURMDBD_SECRET}
 
+    # Recording usage is not the same as acting on it. Slurm defaults
+    # AccountingStorageEnforce to none, which leaves the QoS ceiling and the
+    # fair-share weights as decoration: an oversized job is accepted and the
+    # MaxWall limit never fires. This is what makes the limits real.
+    CustomSlurmSettings:
+      - AccountingStorageEnforce: associations,limits,qos
+
   SlurmQueues:
     # The cheap queue, where most of the demo runs. MPI here goes over
     # ordinary ENA networking, which is the honest baseline that makes the

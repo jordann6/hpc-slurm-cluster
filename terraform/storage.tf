@@ -93,8 +93,11 @@ resource "aws_fsx_lustre_file_system" "scratch" {
 # pulled on first read, so a 400GB dataset is browsable in seconds without
 # copying anything.
 resource "aws_fsx_data_repository_association" "input" {
-  file_system_id       = aws_fsx_lustre_file_system.scratch.id
-  data_repository_path = "s3://${aws_s3_bucket.data.bucket}/input"
+  file_system_id = aws_fsx_lustre_file_system.scratch.id
+
+  # Trailing slash is deliberate. FSx normalizes the prefix and returns it
+  # with one, so writing it without forces a replacement on every apply.
+  data_repository_path = "s3://${aws_s3_bucket.data.bucket}/input/"
   file_system_path     = "/input"
 
   batch_import_meta_data_on_create = true
@@ -108,11 +111,20 @@ resource "aws_fsx_data_repository_association" "input" {
       events = ["NEW", "CHANGED", "DELETED"]
     }
   }
+
+  # FSx serializes association creation per filesystem, so this one does not
+  # start its own clock until /results finishes. The provider default of 10m
+  # is measured from apply time and expires mid-queue; observed end to end is
+  # about 19m for the pair.
+  timeouts {
+    create = "40m"
+    delete = "40m"
+  }
 }
 
 resource "aws_fsx_data_repository_association" "results" {
   file_system_id       = aws_fsx_lustre_file_system.scratch.id
-  data_repository_path = "s3://${aws_s3_bucket.data.bucket}/results"
+  data_repository_path = "s3://${aws_s3_bucket.data.bucket}/results/"
   file_system_path     = "/results"
 
   batch_import_meta_data_on_create = true
@@ -123,5 +135,10 @@ resource "aws_fsx_data_repository_association" "results" {
     auto_export_policy {
       events = ["NEW", "CHANGED"]
     }
+  }
+
+  timeouts {
+    create = "40m"
+    delete = "40m"
   }
 }
