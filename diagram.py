@@ -25,7 +25,7 @@ with Diagram(
     direction="LR",
     graph_attr=GRAPH_ATTR,
 ):
-    ssm = SystemsManager("SSM session\n(no SSH key, no port 22)")
+    ssm = SystemsManager("SSM send-command\n(no SSH key, no port 22)")
 
     with Cluster("VPC, single AZ"):
         nat = NATGateway("NAT (egress only)")
@@ -59,7 +59,9 @@ with Diagram(
     efa >> Edge(label="/scratch") >> lustre
 
     # Fabric. Ranks on the EFA queue bypass the kernel network stack.
-    efa >> Edge(color="firebrick", label="halo exchange\nover libfabric") >> efa
+    # Leading blank lines push the self-loop label clear of the cluster title,
+    # which graphviz otherwise draws on top of it.
+    efa >> Edge(color="firebrick", label="\n\n\nhalo exchange\nover libfabric") >> efa
     vpc_note >> Edge(style="dotted", label="low-latency placement") >> efa
 
     cpu >> Edge(style="dotted") >> nat

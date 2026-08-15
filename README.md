@@ -48,9 +48,21 @@ while the EFA raise is pending. Only act 4 needs the larger quota.
 ```bash
 make venv        # ParallelCluster CLI
 make test        # MPI correctness gate, terraform, policy gates
-make deploy      # terraform substrate, then the cluster (15-20 min)
-make seed        # upload input data to S3
+make deploy      # terraform substrate, then the cluster (~30 min total)
+make seed        # upload input data and job sources to S3
 ```
+
+Budget about 30 minutes. The substrate takes roughly 20 of them and the
+cluster another 10. FSx dominates the substrate: the filesystem itself is a
+few minutes, but **data repository associations are created one at a time per
+filesystem**, so the second one does not start its clock until the first
+finishes. The pair took 19 minutes on a first run, which is why both carry an
+explicit 40 minute timeout rather than the provider default of 10.
+
+`make seed` uploads the input grids, the stencil source, and the job scripts.
+It only touches S3, so it can run before the cluster exists. Everything
+reaches the filesystem through the data repository association rather than a
+copy step.
 
 Terraform owns the VPC, FSx, S3, IAM and the accounting database.
 ParallelCluster owns only the cluster. Letting ParallelCluster create its own
@@ -74,7 +86,25 @@ make demo              # all six acts
 | 5 | Accounting, fair-share between two accounts, and a QoS ceiling that refuses an oversized job |
 | 6 | Idle compute is reclaimed automatically after 5 minutes |
 
-## Four things worth explaining
+### Measured result
+
+From a full run in us-east-1, same binary, same 8192 grid, same 500
+iterations, same four ranks:
+
+| | ENA, c6i.large | EFA, c5n.9xlarge |
+|---|---|---|
+| Communication fraction | 17.5% | **0.8%** |
+| Max communication seconds | 3.290 | **0.176** |
+| Wall seconds | 18.768 | 21.023 |
+| Checksum | 1.073498e+07 | 1.073498e+07 |
+
+Time blocked on halo exchange fell by roughly 19x. Wall time went **up**,
+because a c5n core is older and slower than a c6i core, and that is precisely
+why the comparison is reported on communication fraction. The checksums match
+bit for bit across both fabrics, so the two runs really are the same
+computation.
+
+## Five things worth explaining
 
 ### The MPI job is a real stencil, not a hello-world
 
@@ -118,6 +148,29 @@ land on hosts far enough apart in the datacenter that the latency swamps
 whatever the fabric saves. And EFA does not work across availability zones at
 all, which is why the whole cluster is single-AZ by design rather than by
 simplification.
+
+Not every EFA device is the same device. `FI_EFA_USE_DEVICE_RDMA=1` is common
+advice and it **aborts the process** on c5n, whose first-generation EFA has no
+rdma-read capability; only p4d and later support it. Left unset, libfabric
+selects the best protocol the hardware actually has. The job script sets
+`FI_PROVIDER=efa` and deliberately stops there.
+
+### Recording usage is not the same as enforcing it
+
+Slurm defaults `AccountingStorageEnforce` to `none`. Accounting still records
+everything, `sacct` returns full history, and the fair-share tree renders with
+correct-looking numbers, but **no limit is applied to anything**. A QoS ceiling
+configured under that default is decoration: the oversized job runs.
+
+The cluster template sets `associations,limits,qos`, which is what makes act 5
+mean something.
+
+Enforcement alone still is not a refusal. With limits on but no `DenyOnLimit`
+flag, Slurm accepts a job that violates the ceiling and parks it `PENDING` on
+`QOSMaxWallDurationPerJobLimit` indefinitely. That is worse than rejecting it,
+because the submitter gets no error and waits on a job that can never start.
+`setup-accounting.sh` sets the flag, so `sbatch` fails at submit time with the
+reason attached.
 
 ### Nothing has a public IP or an open port 22
 

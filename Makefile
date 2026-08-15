@@ -44,7 +44,7 @@ cluster: config ## Create the Slurm cluster
 # FSx has to exist before the cluster attaches to it, and the cluster has to
 # exist before anything can be seeded onto the filesystem.
 deploy: substrate cluster ## Full deploy
-	@echo "cluster creation takes 15-20 minutes; poll with 'make status'"
+	@echo "cluster creation takes about 10 minutes; poll with 'make status'"
 
 seed: ## Upload input data to the S3 side of the Lustre association
 	./scripts/seed-data.sh
